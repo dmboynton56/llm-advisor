@@ -1,6 +1,45 @@
 import json
+from unittest.mock import call, patch
 
-from scripts.report_trade_funnel import build_report, collect_local, render_markdown
+from scripts.report_trade_funnel import build_report, collect_local, collect_supabase, render_markdown
+
+
+def test_supabase_groups_interleaved_rows_and_keeps_single_source_days() -> None:
+    first, middle, last = "2026-05-20", "2026-05-21", "2026-05-22"
+    events = [
+        {"run_date": middle, "event_type": "signal_detected", "details": '{"signal_uid":"a"}'},
+        {"run_date": first, "event_type": "execution_failed", "details": '{"reason":"no_contract"}'},
+        {"run_date": middle, "event_type": "validation_approved", "details": {"signal_uid": "a"}},
+        {"event_type": "signal_detected"},
+    ]
+    trades = [
+        {"run_date": last, "pnl": -10},
+        {"run_date": middle, "pnl": 4},
+        {"run_date": None, "pnl": 100},
+    ]
+    with patch("scripts.report_trade_funnel._supabase_rows", side_effect=[events, trades]) as fetch:
+        days = collect_supabase(first, last)
+
+    bounds = f"(run_date.gte.{first},run_date.lte.{last})"
+    assert fetch.call_args_list == [
+        call(
+            "llm_advisor_order_events",
+            {"select": "run_date,event_ts,event_type,details", "and": bounds},
+        ),
+        call(
+            "llm_advisor_backtest_trades",
+            {"select": "run_date,asset_class,qty,entry_price,exit_reason,pnl", "and": bounds},
+        ),
+    ]
+    assert list(days) == [first, middle, last]
+    assert days[middle].events == [events[0], events[2]]
+    report = build_report(days)
+    assert report["days"][0]["failure_reasons"] == {"no_contract": 1}
+    assert report["days"][1]["signal_funnel"]["approved"] == 1
+    assert report["days"][2]["total_pnl"] == -10
+    assert report["total"]["total_pnl"] == -6
+    assert report["total"]["trade_count"] == 2
+    assert report["total"]["signal_detected"] == 1
 
 
 def test_collect_local_counts_funnel_failures_exits_and_pnl(tmp_path) -> None:
