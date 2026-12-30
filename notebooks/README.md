@@ -29,8 +29,9 @@ python scripts/aggregate_backtest_results.py --output notebooks/_exported/backte
 ## Local Execution
 
 ```bash
-pip install -r requirements.txt papermill jupyter nbconvert
+python -m pip install -r notebooks/requirements-publish.txt
 cd notebooks
+mkdir -p outputs
 papermill trade_journal.ipynb outputs/trade_journal.ipynb -p LOOKBACK_DAYS 30
 jupyter nbconvert outputs/trade_journal.ipynb --to html --output-dir rendered/
 ```
@@ -38,4 +39,5 @@ jupyter nbconvert outputs/trade_journal.ipynb --to html --output-dir rendered/
 ## Notes
 
 - Each notebook includes a papermill `parameters` cell.
+- Add any new dependencies for the five scheduled notebooks to `notebooks/requirements-publish.txt`.
 - These are starter implementations and will be expanded with production-grade queries in subsequent Week-2 PRs.

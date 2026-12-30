@@ -26,11 +26,12 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: notebooks/requirements-publish.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt papermill jupyter nbconvert
+          python -m pip install -r notebooks/requirements-publish.txt
 
       - name: Execute notebook
         working-directory: notebooks
