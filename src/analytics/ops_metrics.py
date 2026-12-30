@@ -46,7 +46,7 @@ def _f(value: Any) -> Optional[float]:
         return None
 
 
-def _event_details(event: Dict[str, Any]) -> Dict[str, Any]:
+def event_details(event: Dict[str, Any]) -> Dict[str, Any]:
     details = event.get("details")
     if isinstance(details, str):
         try:
@@ -56,8 +56,7 @@ def _event_details(event: Dict[str, Any]) -> Dict[str, Any]:
     return details if isinstance(details, dict) else {}
 
 
-def _signal_uid(event: Dict[str, Any]) -> Optional[str]:
-    details = _event_details(event)
+def _signal_uid(event: Dict[str, Any], details: Dict[str, Any]) -> Optional[str]:
     signal = event.get("signal")
     signal_uid = (
         event.get("signal_uid")
@@ -103,11 +102,11 @@ def signal_level_funnel(order_events: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Deduplicate signal lifecycle outcomes while preserving retry metrics separately."""
     records: Dict[str, Dict[str, Any]] = {}
     for event in order_events:
-        uid = _signal_uid(event)
+        details = event_details(event)
+        uid = _signal_uid(event, details)
         if not uid:
             continue
         event_type = str(event.get("event_type") or "")
-        details = _event_details(event)
         record = records.setdefault(
             uid,
             {
@@ -447,7 +446,7 @@ def execution_funnel(order_events: List[Dict[str, Any]]) -> Dict[str, Any]:
         event_type = str(event.get("event_type") or "")
         if event_type not in REJECTION_EVENT_TYPES:
             continue
-        details = _event_details(event)
+        details = event_details(event)
         reason = None
         if isinstance(details, dict):
             reason = details.get("reason") or details.get("error")

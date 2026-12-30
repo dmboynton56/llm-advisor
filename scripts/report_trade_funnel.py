@@ -7,7 +7,7 @@ import argparse
 import json
 import os
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -15,7 +15,7 @@ from typing import Any, Iterable
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from src.analytics.ops_metrics import signal_level_funnel
+from src.analytics.ops_metrics import event_details, signal_level_funnel
 
 
 FUNNEL_EVENTS = (
@@ -82,16 +82,6 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _details(event: dict[str, Any]) -> dict[str, Any]:
-    details = event.get("details")
-    if isinstance(details, str):
-        try:
-            details = json.loads(details)
-        except json.JSONDecodeError:
-            details = {}
-    return details if isinstance(details, dict) else {}
-
-
 def _add_events(day: DayFunnel, events: Iterable[dict[str, Any]]) -> None:
     for event in events:
         if isinstance(event, dict):
@@ -100,11 +90,12 @@ def _add_events(day: DayFunnel, events: Iterable[dict[str, Any]]) -> None:
         if not event_type:
             continue
         day.counts[event_type] += 1
-        details = _details(event)
         if event_type == "execution_failed":
+            details = event_details(event)
             reason = str(details.get("reason") or details.get("error") or "unknown")
             day.failure_reasons[reason] += 1
-        if event_type in {"position_closed", "trade_closed", "exit_succeeded", "execution_exit"}:
+        elif event_type in {"position_closed", "trade_closed", "exit_succeeded", "execution_exit"}:
+            details = event_details(event)
             reason = str(details.get("reason") or details.get("exit_reason") or "unknown")
             day.exit_reasons[reason] += 1
 
@@ -194,35 +185,35 @@ def _supabase_rows(table: str, query: dict[str, str]) -> list[dict[str, Any]]:
     return payload if isinstance(payload, list) else []
 
 
+def _rows_by_date(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        run_date = row.get("run_date")
+        if run_date:
+            grouped[str(run_date)].append(row)
+    return grouped
+
+
 def collect_supabase(start: str | None, end: str | None) -> dict[str, DayFunnel]:
-    filters = ["select=run_date,event_ts,event_type,details"]
-    if start:
-        filters.append(f"run_date=gte.{start}")
-    if end:
-        filters.append(f"run_date=lte.{end}")
-    event_query = dict(item.split("=", 1) for item in filters)
-    trade_query = {"select": "run_date,asset_class,qty,entry_price,exit_reason,pnl"}
-    if start:
-        event_query["run_date"] = f"gte.{start}"
-        trade_query["run_date"] = f"gte.{start}"
-    # PostgREST needs an `and` expression when both date bounds are supplied.
+    filters = {}
     if start and end:
-        date_filter = f"(run_date.gte.{start},run_date.lte.{end})"
-        event_query.pop("run_date", None)
-        trade_query.pop("run_date", None)
-        event_query["and"] = date_filter
-        trade_query["and"] = date_filter
+        # PostgREST needs an `and` expression for two bounds on the same column.
+        filters["and"] = f"(run_date.gte.{start},run_date.lte.{end})"
+    elif start:
+        filters["run_date"] = f"gte.{start}"
     elif end:
-        event_query["run_date"] = f"lte.{end}"
-        trade_query["run_date"] = f"lte.{end}"
-    events = _supabase_rows("llm_advisor_order_events", event_query)
-    trades = _supabase_rows("llm_advisor_backtest_trades", trade_query)
+        filters["run_date"] = f"lte.{end}"
+
+    event_query = {"select": "run_date,event_ts,event_type,details", **filters}
+    trade_query = {"select": "run_date,asset_class,qty,entry_price,exit_reason,pnl", **filters}
+    events = _rows_by_date(_supabase_rows("llm_advisor_order_events", event_query))
+    trades = _rows_by_date(_supabase_rows("llm_advisor_backtest_trades", trade_query))
     days: dict[str, DayFunnel] = {}
-    for run_date in sorted({str(row.get("run_date")) for row in events + trades if row.get("run_date")}):
-        day = days.setdefault(run_date, DayFunnel(run_date))
-        _add_events(day, (row for row in events if str(row.get("run_date")) == run_date))
-        _add_trades(day, (row for row in trades if str(row.get("run_date")) == run_date))
-        day.sources.add("supabase")
+    for run_date in sorted(events.keys() | trades.keys()):
+        day = DayFunnel(run_date, sources={"supabase"})
+        _add_events(day, events.get(run_date, ()))
+        _add_trades(day, trades.get(run_date, ()))
+        days[run_date] = day
     return days
 
 
